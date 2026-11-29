@@ -80,6 +80,7 @@ rejected with `552`. Sessions are closed after two minutes of idleness.
 | Subject | Encoded words decoded (`B` and `Q`), folded lines unfolded |
 | Text body | `text/plain`, `base64` or `quoted-printable` decoded |
 | HTML body | `text/html`, rendered in a `sandbox` iframe with no scripts |
+| Inline images | Parts with a `Content-ID` that the HTML references as `cid:...` are embedded as `data:` URIs, so they render in the preview |
 | Headers | Every top-level header, in order, duplicates preserved |
 | Attachments | Filename, content type and size (contents are not extractable) |
 | Raw source | Exactly what the client sent, after dot-unstuffing |
@@ -116,7 +117,9 @@ The UI talks to these routes; they are local-only and not part of any mail proto
 
 - `STARTTLS` is never advertised, so clients configured for TLS fail fast instead of
   silently upgrading.
-- Attachment **content** is not stored separately, only the descriptor.
+- Attachment **content** is not stored separately, only the descriptor. The sole exception
+  is an inline image the HTML references by `Content-ID`: its bytes are embedded in the
+  preview as a `data:` URI and it is not listed as an attachment.
 - `message/rfc822` (attached emails) is not recursed into.
 - No IMAP, no POP3: read mail in the web UI or through the control API.
 

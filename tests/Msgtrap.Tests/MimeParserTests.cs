@@ -139,6 +139,95 @@ public sealed class MimeParserTests
         Assert.Equal("text/csv", attachment.ContentType);
     }
 
+    // A 1x1 transparent PNG, so the test stays small but exercises real image bytes.
+    private const string OnePixelPng =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    [Fact]
+    public void Parse_InlineImageReferencedByCid_IsEmbeddedAsDataUri()
+    {
+        var raw =
+            "From: ada@example.com\r\n" +
+            "Subject: Embedded image\r\n" +
+            "MIME-Version: 1.0\r\n" +
+            "Content-Type: multipart/related; boundary=BOUND\r\n" +
+            "\r\n" +
+            "--BOUND\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            "\r\n" +
+            "<p>Your ticket</p><img src=\"cid:qr@example.com\" alt=\"QR\">\r\n" +
+            "--BOUND\r\n" +
+            "Content-Type: image/png; name=\"qr.png\"\r\n" +
+            "Content-Disposition: inline; filename=\"qr.png\"\r\n" +
+            "Content-ID: <qr@example.com>\r\n" +
+            "Content-Transfer-Encoding: base64\r\n" +
+            "\r\n" +
+            OnePixelPng + "\r\n" +
+            "--BOUND--\r\n";
+
+        var email = MimeParser.Parse(raw, ["bob@example.com"], "ada@example.com", Received);
+
+        Assert.Contains($"data:image/png;base64,{OnePixelPng}", email.HtmlBody);
+        Assert.DoesNotContain("cid:", email.HtmlBody, StringComparison.OrdinalIgnoreCase);
+        // The inline image is content, not an attachment the user downloads.
+        Assert.Empty(email.Attachments);
+    }
+
+    [Fact]
+    public void Parse_CidReferenceWithPercentEncoding_IsResolved()
+    {
+        var raw =
+            "From: ada@example.com\r\n" +
+            "Subject: Encoded cid\r\n" +
+            "MIME-Version: 1.0\r\n" +
+            "Content-Type: multipart/related; boundary=BOUND\r\n" +
+            "\r\n" +
+            "--BOUND\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            "\r\n" +
+            "<img src=\"cid:QR%40Example.com\">\r\n" +
+            "--BOUND\r\n" +
+            "Content-Type: image/png\r\n" +
+            "Content-ID: <qr@example.com>\r\n" +
+            "Content-Transfer-Encoding: base64\r\n" +
+            "\r\n" +
+            OnePixelPng + "\r\n" +
+            "--BOUND--\r\n";
+
+        var email = MimeParser.Parse(raw, ["bob@example.com"], "ada@example.com", Received);
+
+        Assert.Contains($"data:image/png;base64,{OnePixelPng}", email.HtmlBody);
+    }
+
+    [Fact]
+    public void Parse_InlineImageWithMalformedBase64_StaysAnAttachment()
+    {
+        const string raw =
+            "From: ada@example.com\r\n" +
+            "Subject: Broken inline image\r\n" +
+            "MIME-Version: 1.0\r\n" +
+            "Content-Type: multipart/related; boundary=BOUND\r\n" +
+            "\r\n" +
+            "--BOUND\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            "\r\n" +
+            "<img src=\"cid:qr@example.com\">\r\n" +
+            "--BOUND\r\n" +
+            "Content-Type: image/png; name=\"qr.png\"\r\n" +
+            "Content-Disposition: inline; filename=\"qr.png\"\r\n" +
+            "Content-ID: <qr@example.com>\r\n" +
+            "Content-Transfer-Encoding: base64\r\n" +
+            "\r\n" +
+            "not!valid!base64\r\n" +
+            "--BOUND--\r\n";
+
+        var email = MimeParser.Parse(raw, ["bob@example.com"], "ada@example.com", Received);
+
+        Assert.Contains("cid:qr@example.com", email.HtmlBody);
+        var attachment = Assert.Single(email.Attachments);
+        Assert.Equal("qr.png", attachment.FileName);
+    }
+
     [Fact]
     public void Parse_RecipientOnlyInEnvelope_IsTreatedAsBcc()
     {

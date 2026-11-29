@@ -149,8 +149,8 @@ The version lives in `<Version>` in `src/Msgtrap/Msgtrap.csproj`. Bump it, commi
 a tag with the same number:
 
 ```bash
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.4.1
+git push origin v0.4.1
 ```
 
 The `release` workflow publishes the five self-contained binaries plus the tool package and

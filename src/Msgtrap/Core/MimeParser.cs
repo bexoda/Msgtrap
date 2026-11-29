@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Msgtrap.Store;
 
 namespace Msgtrap.Core;
@@ -10,12 +11,17 @@ namespace Msgtrap.Core;
 /// <remarks>
 /// Supported: header unfolding, encoded-word subjects/addresses (B and Q),
 /// base64 and quoted-printable transfer encodings, UTF-8 / Latin-1 / ASCII
-/// charsets, and the multipart/alternative, /mixed and /related container types.
+/// charsets, the multipart/alternative, /mixed and /related container types, and
+/// inline images referenced from the HTML part via <c>cid:</c>.
 /// Not supported: nested message/rfc822 bodies, attachment content extraction
 /// (only the filename and size are recorded), and exotic charsets.
 /// </remarks>
 public static class MimeParser
 {
+    // Matches cid: references in HTML attributes and CSS url(...) values.
+    private static readonly Regex CidReference =
+        new(@"cid:([^""'\s>)]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     /// <summary>Parses a raw SMTP message into a <see cref="CapturedEmail"/>.</summary>
     /// <param name="rawSource">Message source after dot-unstuffing.</param>
     /// <param name="envelopeTo">Recipients accepted via <c>RCPT TO</c>.</param>
@@ -37,7 +43,13 @@ public static class MimeParser
         var text = "";
         var html = "";
         var attachments = new List<EmailAttachment>();
-        Walk(contentType, transferEncoding, body, headers, ref text, ref html, attachments);
+        var inlineImages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Walk(contentType, transferEncoding, body, headers, ref text, ref html, attachments, inlineImages);
+
+        // Turn cid: references into data: URIs so the sandboxed preview can show
+        // embedded images without ever fetching anything over the network.
+        if (html.Length > 0 && inlineImages.Count > 0)
+            html = ResolveInlineImages(html, inlineImages);
 
         var to = AddressList(Header(headers, "to"));
         var cc = AddressList(Header(headers, "cc"));
@@ -175,7 +187,8 @@ public static class MimeParser
         List<EmailHeader> partHeaders,
         ref string text,
         ref string html,
-        List<EmailAttachment> attachments)
+        List<EmailAttachment> attachments,
+        Dictionary<string, string> inlineImages)
     {
         var (mediaType, parameters) = ParseContentType(contentType);
 
@@ -193,23 +206,32 @@ public static class MimeParser
                     headers,
                     ref text,
                     ref html,
-                    attachments);
+                    attachments,
+                    inlineImages);
             }
             return;
         }
 
         var charset = parameters.GetValueOrDefault("charset");
-        var decoded = DecodeBody(body, transferEncoding, charset);
 
         if (mediaType.Equals("text/html", StringComparison.OrdinalIgnoreCase))
         {
-            if (html.Length == 0) html = decoded;
+            if (html.Length == 0) html = DecodeBody(body, transferEncoding, charset);
             return;
         }
 
         if (mediaType.Equals("text/plain", StringComparison.OrdinalIgnoreCase))
         {
-            if (text.Length == 0) text = decoded;
+            if (text.Length == 0) text = DecodeBody(body, transferEncoding, charset);
+            return;
+        }
+
+        // A part with a Content-ID is inline content (typically an image the HTML
+        // references as cid:...). Keep its bytes so the preview can embed it.
+        var contentId = NormalizeContentId(Header(partHeaders, "content-id"));
+        if (contentId.Length > 0 && TryCreateDataUri(mediaType, transferEncoding, body, out var dataUri))
+        {
+            inlineImages[contentId] = dataUri;
             return;
         }
 
@@ -223,6 +245,59 @@ public static class MimeParser
                 DecodeWords(fileName),
                 mediaType,
                 Encoding.Latin1.GetByteCount(body)));
+        }
+    }
+
+    /// <summary>Strips the angle brackets MIME wraps around a Content-ID.</summary>
+    private static string NormalizeContentId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > 1 && trimmed[0] == '<' && trimmed[^1] == '>')
+            trimmed = trimmed[1..^1];
+
+        return trimmed.Trim();
+    }
+
+    /// <summary>Encodes an inline image part as a <c>data:</c> URI the CSP allows.</summary>
+    private static bool TryCreateDataUri(string mediaType, string transferEncoding, string body, out string dataUri)
+    {
+        dataUri = "";
+        if (!mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) return false;
+
+        try
+        {
+            var bytes = DecodeBodyBytes(body, transferEncoding);
+            if (bytes.Length == 0) return false;
+
+            dataUri = $"data:{mediaType};base64,{Convert.ToBase64String(bytes)}";
+            return true;
+        }
+        catch (FormatException)
+        {
+            // Malformed base64: fall back to listing it as a plain attachment.
+            return false;
+        }
+    }
+
+    /// <summary>Rewrites each resolvable <c>cid:</c> reference in the HTML to its data URI.</summary>
+    private static string ResolveInlineImages(string html, Dictionary<string, string> inlineImages) =>
+        CidReference.Replace(html, match =>
+        {
+            var reference = Unescape(match.Groups[1].Value);
+            return inlineImages.TryGetValue(reference, out var dataUri) ? dataUri : match.Value;
+        });
+
+    private static string Unescape(string value)
+    {
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch (UriFormatException)
+        {
+            return value;
         }
     }
 
@@ -295,6 +370,14 @@ public static class MimeParser
             _ => DecodeBytes(GetEncoding(charset).GetBytes(body), charset),
         };
 
+    private static byte[] DecodeBodyBytes(string body, string transferEncoding) =>
+        transferEncoding.Trim().ToLowerInvariant() switch
+        {
+            "base64" => Convert.FromBase64String(StripWhitespace(body)),
+            "quoted-printable" => QuotedPrintableToBytes(body),
+            _ => Encoding.Latin1.GetBytes(body),
+        };
+
     private static string StripWhitespace(string value) =>
         new(value.Where(c => !char.IsWhiteSpace(c)).ToArray());
 
@@ -308,7 +391,10 @@ public static class MimeParser
     private static string DecodeBytes(byte[] bytes, string? charset) =>
         GetEncoding(charset).GetString(bytes).Replace("\r\n", "\n");
 
-    private static string DecodeQuotedPrintable(string body, string? charset)
+    private static string DecodeQuotedPrintable(string body, string? charset) =>
+        DecodeBytes(QuotedPrintableToBytes(body), charset);
+
+    private static byte[] QuotedPrintableToBytes(string body)
     {
         var bytes = new List<byte>(body.Length);
 
@@ -334,7 +420,7 @@ public static class MimeParser
             bytes.Add((byte)c);
         }
 
-        return DecodeBytes([.. bytes], charset);
+        return [.. bytes];
     }
 
     /// <summary>Decodes <c>=?utf-8?B?...?=</c> and <c>=?utf-8?Q?...?=</c> runs in a header.</summary>

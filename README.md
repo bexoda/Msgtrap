@@ -61,7 +61,7 @@ executable per platform — no .NET SDK or runtime needed:
 | macOS Apple silicon | `msgtrap-<version>-osx-arm64.tar.gz` |
 
 ```bash
-tar -xzf msgtrap-0.4.0-linux-x64.tar.gz
+tar -xzf msgtrap-0.4.1-linux-x64.tar.gz
 ./msgtrap
 ```
 
@@ -88,7 +88,7 @@ msgtrap
 ```
 
 ```
-Msgtrap v0.3.0  -  local SMS and email trap for development
+Msgtrap v0.4.1  -  local SMS and email trap for development
 
   Web UI     http://127.0.0.1:8095
   Arkesel    POST http://127.0.0.1:8095/api/v2/sms/send
@@ -273,7 +273,8 @@ Each captured email shows:
   though the header does not exist.
 - **Subject** — RFC 2047 encoded words (`=?UTF-8?Q?...?=`, `=?UTF-8?B?...?=`) decoded.
 - **HTML** part in a sandboxed frame (scripts cannot run), **Text** part, both when the
-  message is `multipart/alternative`.
+  message is `multipart/alternative`. Inline images referenced with `cid:...` are embedded
+  and displayed; remote images stay blocked.
 - **Headers** in order, duplicates preserved, folded lines unfolded.
 - **Attachments** by filename, content type and size.
 - **Raw source** exactly as transferred, if you need to diff what your mailer produced.
@@ -353,8 +354,8 @@ Open <http://127.0.0.1:8095>:
 - Search sender, body, number or id; filter by status **and provider**
 - Message detail: recipients, message ids, encoding, segments, callback URL, delivery
   timeline, OTP panel when relevant, and the raw request body
-- Email detail: HTML (sandboxed), Text, Headers and Raw source tabs, attachments and
-  envelope recipients
+- Email detail: HTML (sandboxed, embedded `cid:` images shown), Text, Headers and Raw
+  source tabs, attachments and envelope recipients
 - **Providers** panel: base URL, endpoints, credentials, per-provider on/off switch, and
   the SMTP address to point your mailer at
 - **Compose** posts through the real Arkesel path so you can verify by hand
@@ -484,8 +485,9 @@ socket-level SMTP conversation.
 - Numbers are validated permissively (7–15 digits) because test numbers are usually fake.
 - Scheduling records the intent but never delivers later.
 - Email is parsed by a deliberately small MIME reader: no STARTTLS, no attachment content
-  extraction (filename, type and size only), no `message/rfc822` recursion, and exotic
-  charsets fall back to UTF-8. Messages over 10 MB are rejected.
+  extraction (filename, type and size only, except inline `cid:` images embedded for the
+  preview), no `message/rfc822` recursion, and exotic charsets fall back to UTF-8. Messages
+  over 10 MB are rejected.
 - No persistence, no resume: intentional for a dev tool.
 
 ## Contributing

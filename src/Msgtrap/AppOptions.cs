@@ -53,7 +53,7 @@ public sealed record AppOptions
     public string BaseUrl => $"http://{Host}:{Port}";
 
     /// <summary>Reported by <c>--version</c> and in the startup banner.</summary>
-    public const string Version = "0.4.0";
+    public const string Version = "0.4.1";
 
     /// <summary>A single <c>provider.field=value</c> credential override.</summary>
     public sealed record CredentialOverride(string ProviderId, string Field, string Value);
